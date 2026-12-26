@@ -63,6 +63,10 @@ class VisionService : Service() {
     private var lastTap = 0L
     private lateinit var prefs: SharedPreferences
 
+    private var info = "modelo?"
+    private var frames = 0
+    private var lastShow = 0L
+
     private val thread = HandlerThread("vision").apply { start() }
     private val worker = Handler(thread.looper)
 
@@ -71,7 +75,17 @@ class VisionService : Service() {
     override fun onCreate() {
         super.onCreate()
         prefs = getSharedPreferences("cfg", Context.MODE_PRIVATE)
-        loadModel()
+        try {
+            loadModel()
+            dbg("modelo ok")
+        } catch (e: Exception) {
+            info = "MODELO ERRO"
+            dbg("${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
+    private fun dbg(s: String) {
+        AimService.instance?.setDebug("FF v3\n$info\n$s")
     }
 
     private fun loadModel() {
@@ -92,6 +106,7 @@ class VisionService : Service() {
         val s = itp.getOutputTensor(0).shape()
         out = Array(s[0]) { Array(s[1]) { FloatArray(s[2]) } }
         rawLayout = s[2] != 6
+        info = "in=${ish.contentToString()} out=${s.contentToString()} raw=$rawLayout"
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -128,7 +143,11 @@ class VisionService : Service() {
 
         val code = intent?.getIntExtra("code", 0) ?: 0
         @Suppress("DEPRECATION")
-        val data = intent?.getParcelableExtra<Intent>("data") ?: return
+        val data = intent?.getParcelableExtra<Intent>("data")
+        if (data == null) {
+            dbg("SEM DATA (permissao negada?)")
+            return
+        }
 
         val dm = DisplayMetrics()
         @Suppress("DEPRECATION")
@@ -147,7 +166,7 @@ class VisionService : Service() {
 
         val hMain = Handler(Looper.getMainLooper())
         projection!!.registerCallback(object : MediaProjection.Callback() {
-            override fun onStop() { parar() }
+            override fun onStop() { dbg("projecao parada"); parar() }
         }, hMain)
 
         reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
@@ -161,6 +180,8 @@ class VisionService : Service() {
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
             reader!!.surface, null, worker
         )
+
+        dbg("init ok cap=${capW}x$capH real=${realW}x$realH")
     }
 
     private fun parar() {
@@ -184,6 +205,7 @@ class VisionService : Service() {
 
     private fun processar(img: Image) {
         try {
+            frames++
             val plane = img.planes[0]
             val buffer = plane.buffer
             val rs = plane.rowStride
@@ -209,6 +231,17 @@ class VisionService : Service() {
             small.getPixels(px, 0, N, 0, 0, N, N)
             small.recycle()
 
+            var luma = 0L
+            var cnt = 0
+            var kk = 0
+            while (kk < px.size) {
+                val p = px[kk]
+                luma += ((p shr 16) and 0xFF) + ((p shr 8) and 0xFF) + (p and 0xFF)
+                cnt++
+                kk += 499
+            }
+            val br = if (cnt > 0) (luma / (cnt * 3)).toInt() else -1
+
             val ib = inBuf!!
             val fbb = fb!!
             ib.rewind()
@@ -222,24 +255,41 @@ class VisionService : Service() {
 
             interp!!.run(ib, out)
             val o = out!!
+
             val headY = prefs.getFloat("heady", 0.10f)
 
-            var maxv = 0f
+            var detCount = 0
+            var maxScore = 0f
+            var coordMax = 0f
+
             if (!rawLayout) {
                 for (i in 0 until o[0].size) {
                     val r = o[0][i]
-                    if (r[4] < CONF) continue
-                    maxv = maxOf(maxv, r[0], r[1], r[2], r[3])
+                    val c = r[4]
+                    if (c <= 0.01f) continue
+                    detCount++
+                    if (c > maxScore) maxScore = c
+                    if (c < CONF) continue
+                    coordMax = maxOf(coordMax, abs(r[0]), abs(r[1]), abs(r[2]), abs(r[3]))
                 }
             } else {
-                if (o[0].isNotEmpty() && o[0][0].isNotEmpty()) {
-                    val n = o[0][0].size
-                    for (i in 0 until n) {
-                        maxv = maxOf(maxv, o[0][0][i], o[0][1][i], o[0][2][i], o[0][3][i])
+                val n = o[0][0].size
+                val nc = o[0].size - 4
+                for (i in 0 until n) {
+                    var sc = 0f
+                    for (cl in 0 until nc) {
+                        val v = o[0][4 + cl][i]
+                        if (v > sc) sc = v
                     }
+                    if (sc <= 0.01f) continue
+                    detCount++
+                    if (sc > maxScore) maxScore = sc
+                    if (sc < CONF) continue
+                    coordMax = maxOf(coordMax, abs(o[0][0][i]), abs(o[0][1][i]), abs(o[0][2][i]), abs(o[0][3][i]))
                 }
             }
-            val kc = if (maxv > 0f && maxv <= 1.6f) N.toFloat() else 1f
+
+            val kc = if (coordMax > 0f && coordMax <= 1.6f) N.toFloat() else 1f
 
             var achou = false
             var melhorD = Float.MAX_VALUE
@@ -271,8 +321,8 @@ class VisionService : Service() {
                 val nc = o[0].size - 4
                 for (i in 0 until n) {
                     var sc = 0f
-                    for (c in 0 until nc) {
-                        val v = o[0][4 + c][i]
+                    for (cl in 0 until nc) {
+                        val v = o[0][4 + cl][i]
                         if (v > sc) sc = v
                     }
                     if (sc < CONF) continue
@@ -282,6 +332,14 @@ class VisionService : Service() {
                     val h = o[0][3][i] * kc
                     avaliar(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f)
                 }
+            }
+
+            val now = SystemClock.uptimeMillis()
+            if (now - lastShow > 180) {
+                lastShow = now
+                val t = "f=$frames br=$br det=$detCount max=${(maxScore * 100).toInt()}% " +
+                        (if (achou) "ach=1 d=${alvoX.toInt()},${alvoY.toInt()}" else "ach=0")
+                dbg(t)
             }
 
             if (!achou) return
@@ -316,12 +374,13 @@ class VisionService : Service() {
             if (abs(mx) > passo) mx = if (mx > 0f) passo else -passo
             if (abs(my) > passo) my = if (my > 0f) passo else -passo
 
-            val sx = realW * 0.72f
+            val sx = realW * 0.50f
             val sy = realH * 0.50f
             AimService.instance?.drag(sx, sy, sx + mx, sy + my, dur)
 
         } catch (e: Exception) {
             try { img.close() } catch (_: Exception) {}
+            dbg("ERRO ${e.javaClass.simpleName}: ${e.message}")
         }
     }
 }
