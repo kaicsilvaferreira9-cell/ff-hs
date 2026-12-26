@@ -30,7 +30,6 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import kotlin.math.abs
 import kotlin.math.hypot
-import kotlin.math.roundToInt
 
 class VisionService : Service() {
 
@@ -40,7 +39,7 @@ class VisionService : Service() {
         const val CHANNEL = "ffaim"
         const val NOTIF_ID = 42
         const val CAP_W = 960
-        const val CONF = 0.40f
+        const val CONF = 0.30f
     }
 
     private var projection: MediaProjection? = null
@@ -52,7 +51,9 @@ class VisionService : Service() {
     private var N = 320
     private var chan = 3
     private var nchw = false
-    private var modoOut = 0
+    private var modoOut = 1
+    private var nRows = 6
+    private var nAnch = 2100
 
     private var px = IntArray(0)
     private var inBuf: ByteBuffer? = null
@@ -89,7 +90,7 @@ class VisionService : Service() {
     }
 
     private fun dbg(s: String) {
-        AimService.instance?.setDebug("FF v4\n$info\n$s")
+        AimService.instance?.setDebug("FF v5\n$info\n$s")
     }
 
     private fun loadModel() {
@@ -108,46 +109,29 @@ class VisionService : Service() {
         if (ish.size == 4) {
             if (ish[1] == 3 && ish[2] == ish[3]) {
                 nchw = true
-                chan = 3
                 N = ish[2]
             } else if (ish[3] == 3) {
                 nchw = false
-                chan = 3
                 N = ish[1]
             } else {
                 N = ish[1]
             }
         }
+        if (N < 32) N = 320
         px = IntArray(N * N)
         inBuf = ByteBuffer.allocateDirect(N * N * chan * 4).order(ByteOrder.nativeOrder())
         fb = inBuf!!.asFloatBuffer()
 
         val s = itp.getOutputTensor(0).shape()
         out = Array(s[0]) { Array(s[1]) { FloatArray(s[2]) } }
+        nRows = s[1]
+        nAnch = s[2]
 
-        if (s[2] == 6) {
-            modoOut = 3          // [1, N, 6] = x1,y1,x2,y2,score,classe
-        } else if (s[1] == 6) {
-            modoOut = 0          // [1, 6, N] = decide no primeiro frame
-        } else {
-            modoOut = 1
-        }
+        // [1, 300, 6] -> x1,y1,x2,y2,score,classe  (saida com NMS)
+        // [1, 6, 2100] -> x,y,w,h, score classe 0, score classe 1  (YOLOv8 crua)
+        modoOut = if (s[2] == 6 && s[1] > 12) 3 else 1
 
         info = "in=${ish.contentToString()} out=${s.contentToString()} nchw=$nchw N=$N"
-    }
-
-    private fun decidirModo(o: Array<Array<FloatArray>>) {
-        val n = o[0][0].size
-        var frac = 0
-        var tot = 0
-        for (i in 0 until n) {
-            val v = o[0][5][i]
-            if (v != 0f) {
-                tot++
-                if (abs(v - v.roundToInt()) > 0.02f) frac++
-            }
-        }
-        modoOut = if (tot == 0) 1 else if (frac > tot * 0.2f) 1 else 2
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -309,16 +293,17 @@ class VisionService : Service() {
             interp!!.run(ib, out)
             val o = out!!
 
-            if (modoOut == 0) decidirModo(o)
-
             val headY = prefs.getFloat("heady", 0.10f)
 
             var detCount = 0
             var maxScore = 0f
+            var maxCl0 = 0f
+            var maxCl1 = 0f
             var coordMax = 0f
 
             if (modoOut == 3) {
-                for (i in 0 until o[0].size) {
+                val n = o[0].size
+                for (i in 0 until n) {
                     val r = o[0][i]
                     val c = r[4]
                     if (c <= 0.01f) continue
@@ -329,18 +314,19 @@ class VisionService : Service() {
                     }
                 }
             } else {
-                val n = o[0][0].size
-                val rows = o[0].size
-                for (i in 0 until n) {
-                    var sc: Float
-                    if (modoOut == 1) {
-                        sc = 0f
-                        for (cl in 4 until rows) {
-                            val v = o[0][cl][i]
-                            if (v > sc) sc = v
-                        }
-                    } else {
-                        sc = o[0][4][i]
+                for (i in 0 until nAnch) {
+                    var sc = 0f
+                    for (cl in 4 until nRows) {
+                        val v = o[0][cl][i]
+                        if (v > sc) sc = v
+                    }
+                    if (nRows > 4) {
+                        val v = o[0][4][i]
+                        if (v > maxCl0) maxCl0 = v
+                    }
+                    if (nRows > 5) {
+                        val v = o[0][5][i]
+                        if (v > maxCl1) maxCl1 = v
                     }
                     if (sc <= 0.01f) continue
                     detCount++
@@ -376,24 +362,18 @@ class VisionService : Service() {
             }
 
             if (modoOut == 3) {
-                for (i in 0 until o[0].size) {
+                val n = o[0].size
+                for (i in 0 until n) {
                     val r = o[0][i]
                     if (r[4] < CONF) continue
                     avaliar(r[0] * kc, r[1] * kc, r[2] * kc, r[3] * kc)
                 }
             } else {
-                val n = o[0][0].size
-                val rows = o[0].size
-                for (i in 0 until n) {
-                    var sc: Float
-                    if (modoOut == 1) {
-                        sc = 0f
-                        for (cl in 4 until rows) {
-                            val v = o[0][cl][i]
-                            if (v > sc) sc = v
-                        }
-                    } else {
-                        sc = o[0][4][i]
+                for (i in 0 until nAnch) {
+                    var sc = 0f
+                    for (cl in 4 until nRows) {
+                        val v = o[0][cl][i]
+                        if (v > sc) sc = v
                     }
                     if (sc < CONF) continue
                     val cx = o[0][0][i] * kc
@@ -408,6 +388,7 @@ class VisionService : Service() {
             if (now - lastShow > 180) {
                 lastShow = now
                 val t = "m$modoOut f=$frames br=$br det=$detCount max=${(maxScore * 100).toInt()}% " +
+                        "c0=${(maxCl0 * 100).toInt()} c1=${(maxCl1 * 100).toInt()} " +
                         (if (achou) "ach=1 d=${alvoX.toInt()},${alvoY.toInt()}" else "ach=0")
                 dbg(t)
             }
