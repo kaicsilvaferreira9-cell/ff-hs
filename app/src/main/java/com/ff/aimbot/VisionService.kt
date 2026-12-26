@@ -30,6 +30,7 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 class VisionService : Service() {
 
@@ -47,9 +48,12 @@ class VisionService : Service() {
     private var reader: ImageReader? = null
     private var interp: Interpreter? = null
     private var out: Array<Array<FloatArray>>? = null
-    private var rawLayout = true
 
     private var N = 320
+    private var chan = 3
+    private var nchw = false
+    private var modoOut = 0
+
     private var px = IntArray(0)
     private var inBuf: ByteBuffer? = null
     private var fb: FloatBuffer? = null
@@ -85,7 +89,7 @@ class VisionService : Service() {
     }
 
     private fun dbg(s: String) {
-        AimService.instance?.setDebug("FF v3\n$info\n$s")
+        AimService.instance?.setDebug("FF v4\n$info\n$s")
     }
 
     private fun loadModel() {
@@ -98,20 +102,60 @@ class VisionService : Service() {
         interp = itp
 
         val ish = itp.getInputTensor(0).shape()
-        N = ish[1]
+        nchw = false
+        chan = 3
+        N = 320
+        if (ish.size == 4) {
+            if (ish[1] == 3 && ish[2] == ish[3]) {
+                nchw = true
+                chan = 3
+                N = ish[2]
+            } else if (ish[3] == 3) {
+                nchw = false
+                chan = 3
+                N = ish[1]
+            } else {
+                N = ish[1]
+            }
+        }
         px = IntArray(N * N)
-        inBuf = ByteBuffer.allocateDirect(N * N * 3 * 4).order(ByteOrder.nativeOrder())
+        inBuf = ByteBuffer.allocateDirect(N * N * chan * 4).order(ByteOrder.nativeOrder())
         fb = inBuf!!.asFloatBuffer()
 
         val s = itp.getOutputTensor(0).shape()
         out = Array(s[0]) { Array(s[1]) { FloatArray(s[2]) } }
-        rawLayout = s[2] != 6
-        info = "in=${ish.contentToString()} out=${s.contentToString()} raw=$rawLayout"
+
+        if (s[2] == 6) {
+            modoOut = 3          // [1, N, 6] = x1,y1,x2,y2,score,classe
+        } else if (s[1] == 6) {
+            modoOut = 0          // [1, 6, N] = decide no primeiro frame
+        } else {
+            modoOut = 1
+        }
+
+        info = "in=${ish.contentToString()} out=${s.contentToString()} nchw=$nchw N=$N"
+    }
+
+    private fun decidirModo(o: Array<Array<FloatArray>>) {
+        val n = o[0][0].size
+        var frac = 0
+        var tot = 0
+        for (i in 0 until n) {
+            val v = o[0][5][i]
+            if (v != 0f) {
+                tot++
+                if (abs(v - v.roundToInt()) > 0.02f) frac++
+            }
+        }
+        modoOut = if (tot == 0) 1 else if (frac > tot * 0.2f) 1 else 2
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_STOP -> { parar(); return START_NOT_STICKY }
+            ACTION_STOP -> {
+                parar()
+                return START_NOT_STICKY
+            }
             else -> iniciar(intent)
         }
         return START_STICKY
@@ -166,7 +210,10 @@ class VisionService : Service() {
 
         val hMain = Handler(Looper.getMainLooper())
         projection!!.registerCallback(object : MediaProjection.Callback() {
-            override fun onStop() { dbg("projecao parada"); parar() }
+            override fun onStop() {
+                dbg("projecao parada")
+                parar()
+            }
         }, hMain)
 
         reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
@@ -246,15 +293,23 @@ class VisionService : Service() {
             val fbb = fb!!
             ib.rewind()
             fbb.rewind()
-            for (p in px) {
-                fbb.put(((p shr 16) and 0xFF) / 255f)
-                fbb.put(((p shr 8) and 0xFF) / 255f)
-                fbb.put((p and 0xFF) / 255f)
+            if (nchw) {
+                for (p in px) fbb.put(((p shr 16) and 0xFF) / 255f)
+                for (p in px) fbb.put(((p shr 8) and 0xFF) / 255f)
+                for (p in px) fbb.put((p and 0xFF) / 255f)
+            } else {
+                for (p in px) {
+                    fbb.put(((p shr 16) and 0xFF) / 255f)
+                    fbb.put(((p shr 8) and 0xFF) / 255f)
+                    fbb.put((p and 0xFF) / 255f)
+                }
             }
             ib.rewind()
 
             interp!!.run(ib, out)
             val o = out!!
+
+            if (modoOut == 0) decidirModo(o)
 
             val headY = prefs.getFloat("heady", 0.10f)
 
@@ -262,30 +317,40 @@ class VisionService : Service() {
             var maxScore = 0f
             var coordMax = 0f
 
-            if (!rawLayout) {
+            if (modoOut == 3) {
                 for (i in 0 until o[0].size) {
                     val r = o[0][i]
                     val c = r[4]
                     if (c <= 0.01f) continue
                     detCount++
                     if (c > maxScore) maxScore = c
-                    if (c < CONF) continue
-                    coordMax = maxOf(coordMax, abs(r[0]), abs(r[1]), abs(r[2]), abs(r[3]))
+                    if (c >= CONF) {
+                        coordMax = maxOf(coordMax, abs(r[0]), abs(r[1]), abs(r[2]), abs(r[3]))
+                    }
                 }
             } else {
                 val n = o[0][0].size
-                val nc = o[0].size - 4
+                val rows = o[0].size
                 for (i in 0 until n) {
-                    var sc = 0f
-                    for (cl in 0 until nc) {
-                        val v = o[0][4 + cl][i]
-                        if (v > sc) sc = v
+                    var sc: Float
+                    if (modoOut == 1) {
+                        sc = 0f
+                        for (cl in 4 until rows) {
+                            val v = o[0][cl][i]
+                            if (v > sc) sc = v
+                        }
+                    } else {
+                        sc = o[0][4][i]
                     }
                     if (sc <= 0.01f) continue
                     detCount++
                     if (sc > maxScore) maxScore = sc
-                    if (sc < CONF) continue
-                    coordMax = maxOf(coordMax, abs(o[0][0][i]), abs(o[0][1][i]), abs(o[0][2][i]), abs(o[0][3][i]))
+                    if (sc >= CONF) {
+                        coordMax = maxOf(
+                            coordMax,
+                            abs(o[0][0][i]), abs(o[0][1][i]), abs(o[0][2][i]), abs(o[0][3][i])
+                        )
+                    }
                 }
             }
 
@@ -310,7 +375,7 @@ class VisionService : Service() {
                 }
             }
 
-            if (!rawLayout) {
+            if (modoOut == 3) {
                 for (i in 0 until o[0].size) {
                     val r = o[0][i]
                     if (r[4] < CONF) continue
@@ -318,12 +383,17 @@ class VisionService : Service() {
                 }
             } else {
                 val n = o[0][0].size
-                val nc = o[0].size - 4
+                val rows = o[0].size
                 for (i in 0 until n) {
-                    var sc = 0f
-                    for (cl in 0 until nc) {
-                        val v = o[0][4 + cl][i]
-                        if (v > sc) sc = v
+                    var sc: Float
+                    if (modoOut == 1) {
+                        sc = 0f
+                        for (cl in 4 until rows) {
+                            val v = o[0][cl][i]
+                            if (v > sc) sc = v
+                        }
+                    } else {
+                        sc = o[0][4][i]
                     }
                     if (sc < CONF) continue
                     val cx = o[0][0][i] * kc
@@ -337,7 +407,7 @@ class VisionService : Service() {
             val now = SystemClock.uptimeMillis()
             if (now - lastShow > 180) {
                 lastShow = now
-                val t = "f=$frames br=$br det=$detCount max=${(maxScore * 100).toInt()}% " +
+                val t = "m$modoOut f=$frames br=$br det=$detCount max=${(maxScore * 100).toInt()}% " +
                         (if (achou) "ach=1 d=${alvoX.toInt()},${alvoY.toInt()}" else "ach=0")
                 dbg(t)
             }
