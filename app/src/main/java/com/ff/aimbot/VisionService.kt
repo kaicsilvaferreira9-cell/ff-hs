@@ -9,7 +9,10 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.Image
@@ -39,7 +42,7 @@ class VisionService : Service() {
         const val CHANNEL = "ffaim"
         const val NOTIF_ID = 42
         const val CAP_W = 960
-        const val CONF = 0.30f
+        const val CONF = 0.20f
     }
 
     private var projection: MediaProjection? = null
@@ -59,6 +62,13 @@ class VisionService : Service() {
     private var inBuf: ByteBuffer? = null
     private var fb: FloatBuffer? = null
 
+    private var fullBmp: Bitmap? = null
+    private var smallBmp: Bitmap? = null
+    private var canvas: Canvas? = null
+    private val paint = Paint().apply { isFilterBitmap = true }
+    private val srcR = Rect()
+    private val dstR = Rect()
+
     private var capW = CAP_W
     private var capH = 432
     private var realW = 2400
@@ -71,6 +81,18 @@ class VisionService : Service() {
     private var info = "modelo?"
     private var frames = 0
     private var lastShow = 0L
+
+    private var aEst = 1.5f
+    private var bEst = 1.5f
+    private var prevEx = 0f
+    private var prevEy = 0f
+    private var prevSet = false
+    private var lastDragX = 0f
+    private var lastDragY = 0f
+    private var lastDragT = 0L
+    private var predEx = 0f
+    private var predEy = 0f
+    private var predT = 0L
 
     private val thread = HandlerThread("vision").apply { start() }
     private val worker = Handler(thread.looper)
@@ -90,7 +112,7 @@ class VisionService : Service() {
     }
 
     private fun dbg(s: String) {
-        AimService.instance?.setDebug("FF v6\n$info\n$s")
+        AimService.instance?.setDebug("FF v7\n$info\n$s")
     }
 
     private fun loadModel() {
@@ -237,6 +259,8 @@ class VisionService : Service() {
         parar()
         interp?.close()
         interp = null
+        try { fullBmp?.recycle() } catch (_: Exception) {}
+        try { smallBmp?.recycle() } catch (_: Exception) {}
         thread.quitSafely()
         super.onDestroy()
     }
@@ -248,26 +272,42 @@ class VisionService : Service() {
             val buffer = plane.buffer
             val rs = plane.rowStride
             val ps = plane.pixelStride
-            val bw = capW + (rs - ps * capW) / ps
+            val bw = rs / ps
 
-            val full = Bitmap.createBitmap(bw, capH, Bitmap.Config.ARGB_8888)
+            var fbmp = fullBmp
+            if (fbmp == null || fbmp.width != bw || fbmp.height != capH) {
+                try {
+                    fbmp?.recycle()
+                } catch (_: Exception) {
+                }
+                fbmp = Bitmap.createBitmap(bw, capH, Bitmap.Config.ARGB_8888)
+                fullBmp = fbmp
+            }
             buffer.rewind()
-            full.copyPixelsFromBuffer(buffer)
+            fbmp.copyPixelsFromBuffer(buffer)
             img.close()
 
+            var sbmp = smallBmp
+            if (sbmp == null || sbmp.width != N) {
+                sbmp = Bitmap.createBitmap(N, N, Bitmap.Config.ARGB_8888)
+                smallBmp = sbmp
+                canvas = Canvas(sbmp)
+            }
+
             val fovFrac = prefs.getFloat("fov", 0.50f)
-            val fov = (capH * fovFrac).toInt().coerceIn(64, minOf(capW, capH))
-            val left = (capW - fov) / 2
-            val top = (capH - fov) / 2
+            var fov = (capH * fovFrac).toInt().coerceIn(64, minOf(capW, capH))
+            var left = (capW - fov) / 2
+            var top = (capH - fov) / 2
+            if (left < 0 || top < 0 || left + fov > bw || top + fov > capH) {
+                fov = minOf(bw, capH)
+                left = (bw - fov) / 2
+                top = (capH - fov) / 2
+            }
+            srcR.set(left, top, left + fov, top + fov)
+            dstR.set(0, 0, N, N)
+            canvas!!.drawBitmap(fbmp, srcR, dstR, paint)
 
-            val crop = Bitmap.createBitmap(full, left, top, fov, fov)
-            full.recycle()
-
-            val small = Bitmap.createScaledBitmap(crop, N, N, true)
-            crop.recycle()
-
-            small.getPixels(px, 0, N, 0, 0, N, N)
-            small.recycle()
+            sbmp!!.getPixels(px, 0, N, 0, 0, N, N)
 
             var luma = 0L
             var cnt = 0
@@ -391,25 +431,59 @@ class VisionService : Service() {
                 }
             }
 
-            val now = SystemClock.uptimeMillis()
-            if (now - lastShow > 180) {
-                lastShow = now
+            val agora = SystemClock.uptimeMillis()
+
+            if (agora - lastShow > 180) {
+                lastShow = agora
                 val g = AimService.instance?.resumoGesto() ?: "g null"
                 val t = "m$modoOut f=$frames br=$br det=$detCount max=${(maxScore * 100).toInt()}% " +
                         "c0=${(maxCl0 * 100).toInt()} c1=${(maxCl1 * 100).toInt()} " +
                         (if (achou) "ach=1 d=${alvoX.toInt()},${alvoY.toInt()}" else "ach=0") +
+                        " a=${(aEst * 100).toInt()}/${(bEst * 100).toInt()}" +
                         "\n$g"
                 dbg(t)
             }
 
-            if (!achou) return
-
             val fator = (fov / N.toFloat()) * (realW / capW.toFloat())
-            val ex = alvoX * fator
-            val ey = alvoY * fator
 
-            val dead = prefs.getFloat("dead", 10f)
-            val agora = SystemClock.uptimeMillis()
+            var ex = 0f
+            var ey = 0f
+            var temAlvo = false
+
+            if (achou) {
+                ex = alvoX * fator
+                ey = alvoY * fator
+                temAlvo = true
+
+                val dtDrag = agora - lastDragT
+                if (lastDragT > 0 && dtDrag in 1L..90L && prevSet) {
+                    if (abs(lastDragX) > 2f) {
+                        val a = -(ex - prevEx) / lastDragX
+                        if (a > 0.05f && a < 30f) aEst = aEst * 0.7f + a * 0.3f
+                    }
+                    if (abs(lastDragY) > 2f) {
+                        val ay = -(ey - prevEy) / lastDragY
+                        if (ay > 0.05f && ay < 30f) bEst = bEst * 0.7f + ay * 0.3f
+                    }
+                }
+                prevEx = ex
+                prevEy = ey
+                prevSet = true
+
+                predEx = ex
+                predEy = ey
+                predT = agora
+            } else {
+                if (predT > 0 && agora - predT < 160) {
+                    ex = predEx
+                    ey = predEy
+                    if (hypot(ex, ey) > 4f) temAlvo = true
+                }
+            }
+
+            if (!temAlvo) return
+
+            val dead = prefs.getFloat("dead", 8f)
             val dist = hypot(ex, ey)
 
             if (dist <= dead) {
@@ -422,17 +496,26 @@ class VisionService : Service() {
                 return
             }
 
-            if (agora - lastMove < 18) return
-            lastMove = agora
+            val dur = prefs.getFloat("dur", 35f).toLong()
+            if (agora - lastMove < (dur + 5).coerceAtLeast(30)) return
 
-            val sens = prefs.getFloat("sens", 0.60f)
-            val passo = prefs.getFloat("passo", 420f)
-            val dur = prefs.getFloat("dur", 25f).toLong()
+            val sens = prefs.getFloat("sens", 0.85f)
+            val passo = prefs.getFloat("passo", 700f)
 
-            var mx = ex * sens
-            var my = ey * sens
+            var mx = ex * (sens / aEst.coerceIn(0.15f, 8f))
+            var my = ey * (sens / bEst.coerceIn(0.15f, 8f))
             if (abs(mx) > passo) mx = if (mx > 0f) passo else -passo
             if (abs(my) > passo) my = if (my > 0f) passo else -passo
+            if (abs(mx) + abs(my) < 0.8f) return
+
+            lastMove = agora
+            lastDragX = mx
+            lastDragY = my
+            lastDragT = agora
+
+            predEx = ex - aEst * mx
+            predEy = ey - bEst * my
+            predT = agora
 
             val sx = realW * 0.50f
             val sy = realH * 0.50f
