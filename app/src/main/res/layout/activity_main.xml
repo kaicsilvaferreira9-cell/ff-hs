@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="12dp">
+
+        <TextView
+            android:id="@+id/status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingBottom="8dp"
+            android:textSize="15sp"
+            android:text="Pronto"/>
+
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+            <Button android:id="@+id/btnAcc" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="1. Acessibilidade"/>
+            <Button android:id="@+id/btnStart" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="2. Iniciar"/>
+            <Button android:id="@+id/btnStop" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="Parar"/>
+        </LinearLayout>
+
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+            <Button android:id="@+id/btnTrig" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="Triggerbot: DESLIGADO"/>
+            <Button android:id="@+id/btnTest" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:text="Testar toque"/>
+        </LinearLayout>
+
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+            <TextView android:layout_width="150dp" android:layout_height="wrap_content" android:text="Sensibilidade"/>
+            <SeekBar android:id="@+id/sens" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"/>
+            <TextView android:id="@+id/sensV" android:layout_width="60dp" android:layout_height="wrap_content"/>
+        </LinearLayout>
+
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+            <TextView android:layout_width="150dp" android:layout_height="wrap_content" android:text="Passo maximo"/>
+            <SeekBar android:id="@+id/passo" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"/>
+            <TextView android:id="@+id/passoV" android:layout_width="60dp" android:layout_height="wrap_content"/>
+        </LinearLayout>
+
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+            <TextView android:layout_width="150dp" android:layout_height="wrap_content" android:text="Zona morta"/>
+            <SeekBar android:id="@+id/dead" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"/>
+            <TextView android:id="@+id/deadV" android:layout_width="60dp" android:layout_height="wrap_content"/>
+        </LinearLayout>
+
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+            <TextView android:layout_width="150dp" android:layout_height="wrap_content" android:text="Duracao (ms)"/>
+            <SeekBar android:id="@+id/dur" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"/>
+            <TextView android:id="@+id/durV" android:layout_width="60dp" android:layout_height="wrap_content"/>
+        </LinearLayout>
+
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+            <TextView android:layout_width="150dp" android:layout_height="wrap_content" android:text="Area de busca"/>
+            <SeekBar android:id="@+id/fov" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"/>
+            <TextView android:id="@+id/fovV" android:layout_width="60dp" android:layout_height="wrap_content"/>
+        </LinearLayout>
+
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+            <TextView android:layout_width="150dp" android:layout_height="wrap_content" android:text="Altura da cabeca"/>
+            <SeekBar android:id="@+id/heady" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"/>
+            <TextView android:id="@+id/headyV" android:layout_width="60dp" android:layout_height="wrap_content"/>
+        </LinearLayout>
+
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+            <TextView android:layout_width="150dp" android:layout_height="wrap_content" android:text="Botao tiro X"/>
+            <SeekBar android:id="@+id/fx" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"/>
+            <TextView android:id="@+id/fxV" android:layout_width="60dp" android:layout_height="wrap_content"/>
+        </LinearLayout>
+
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+            <TextView android:layout_width="150dp" android:layout_height="wrap_content" android:text="Botao tiro Y"/>
+            <SeekBar android:id="@+id/fy" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"/>
+            <TextView android:id="@+id/fyV" android:layout_width="60dp" android:layout_height="wrap_content"/>
+        </LinearLayout>
+
+    </LinearLayout>
+</ScrollView>
