@@ -90,7 +90,7 @@ class VisionService : Service() {
     }
 
     private fun dbg(s: String) {
-        AimService.instance?.setDebug("FF v5\n$info\n$s")
+        AimService.instance?.setDebug("FF v6\n$info\n$s")
     }
 
     private fun loadModel() {
@@ -127,8 +127,6 @@ class VisionService : Service() {
         nRows = s[1]
         nAnch = s[2]
 
-        // [1, 300, 6] -> x1,y1,x2,y2,score,classe  (saida com NMS)
-        // [1, 6, 2100] -> x,y,w,h, score classe 0, score classe 1  (YOLOv8 crua)
         modoOut = if (s[2] == 6 && s[1] > 12) 3 else 1
 
         info = "in=${ish.contentToString()} out=${s.contentToString()} nchw=$nchw N=$N"
@@ -216,11 +214,20 @@ class VisionService : Service() {
     }
 
     private fun parar() {
-        try { vd?.release() } catch (_: Exception) {}
+        try {
+            vd?.release()
+        } catch (_: Exception) {
+        }
         vd = null
-        try { reader?.close() } catch (_: Exception) {}
+        try {
+            reader?.close()
+        } catch (_: Exception) {
+        }
         reader = null
-        try { projection?.stop() } catch (_: Exception) {}
+        try {
+            projection?.stop()
+        } catch (_: Exception) {
+        }
         projection = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -387,9 +394,11 @@ class VisionService : Service() {
             val now = SystemClock.uptimeMillis()
             if (now - lastShow > 180) {
                 lastShow = now
+                val g = AimService.instance?.resumoGesto() ?: "g null"
                 val t = "m$modoOut f=$frames br=$br det=$detCount max=${(maxScore * 100).toInt()}% " +
                         "c0=${(maxCl0 * 100).toInt()} c1=${(maxCl1 * 100).toInt()} " +
-                        (if (achou) "ach=1 d=${alvoX.toInt()},${alvoY.toInt()}" else "ach=0")
+                        (if (achou) "ach=1 d=${alvoX.toInt()},${alvoY.toInt()}" else "ach=0") +
+                        "\n$g"
                 dbg(t)
             }
 
@@ -430,7 +439,10 @@ class VisionService : Service() {
             AimService.instance?.drag(sx, sy, sx + mx, sy + my, dur)
 
         } catch (e: Exception) {
-            try { img.close() } catch (_: Exception) {}
+            try {
+                img.close()
+            } catch (_: Exception) {
+            }
             dbg("ERRO ${e.javaClass.simpleName}: ${e.message}")
         }
     }
