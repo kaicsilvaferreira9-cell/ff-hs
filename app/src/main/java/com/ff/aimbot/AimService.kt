@@ -22,6 +22,18 @@ class AimService : AccessibilityService() {
         @Volatile var showOverlay = true
     }
 
+    @Volatile var gOk = 0
+    @Volatile var gFail = 0
+    @Volatile var gComp = 0
+    @Volatile var gCanc = 0
+    @Volatile var gLastMs = 0L
+    @Volatile var gLastPx = 0f
+
+    fun resumoGesto(): String {
+        val dt = if (gLastMs == 0L) 0L else SystemClock.uptimeMillis() - gLastMs
+        return "g ok=$gOk fal=$gFail comp=$gComp canc=$gCanc px=${gLastPx.toInt()} dt=$dt"
+    }
+
     private val handler = Handler(Looper.getMainLooper())
     private var overlay: TextView? = null
     private var wm: WindowManager? = null
@@ -77,29 +89,45 @@ class AimService : AccessibilityService() {
 
     private fun podeDisparar(): Boolean {
         if (!busy) return true
-        if (SystemClock.uptimeMillis() - busySince > 350) {
+        if (SystemClock.uptimeMillis() - busySince > 400) {
             busy = false
             return true
         }
         return false
     }
 
-    fun drag(x1: Float, y1: Float, x2: Float, y2: Float, ms: Long) {
+    fun drag(x1: Float, y1: Float, x2: Float, y2: Float, msIn: Long) {
+        val ms = if (msIn < 60L) 60L else msIn
         handler.post {
             if (!podeDisparar()) return@post
             busy = true
             busySince = SystemClock.uptimeMillis()
+            gLastMs = busySince
+            gLastPx = kotlin.math.hypot((x2 - x1).toDouble(), (y2 - y1).toDouble()).toFloat()
             val path = Path().apply {
                 moveTo(x1, y1)
+                lineTo((x1 + x2) / 2f, (y1 + y2) / 2f)
                 lineTo(x2, y2)
             }
             val stroke = GestureDescription.StrokeDescription(path, 0L, ms)
             val g = GestureDescription.Builder().addStroke(stroke).build()
             val ok = dispatchGesture(g, object : GestureResultCallback() {
-                override fun onCompleted(d: GestureDescription?) { busy = false }
-                override fun onCancelled(d: GestureDescription?) { busy = false }
+                override fun onCompleted(d: GestureDescription?) {
+                    gComp++
+                    busy = false
+                }
+
+                override fun onCancelled(d: GestureDescription?) {
+                    gCanc++
+                    busy = false
+                }
             }, handler)
-            if (!ok) busy = false
+            if (ok) {
+                gOk++
+            } else {
+                gFail++
+                busy = false
+            }
         }
     }
 
@@ -108,6 +136,7 @@ class AimService : AccessibilityService() {
             if (!podeDisparar()) return@post
             busy = true
             busySince = SystemClock.uptimeMillis()
+            gLastMs = busySince
             val path = Path().apply {
                 moveTo(x, y)
                 lineTo(x + 1f, y)
@@ -115,16 +144,31 @@ class AimService : AccessibilityService() {
             val stroke = GestureDescription.StrokeDescription(path, 0L, 45L)
             val g = GestureDescription.Builder().addStroke(stroke).build()
             val ok = dispatchGesture(g, object : GestureResultCallback() {
-                override fun onCompleted(d: GestureDescription?) { busy = false }
-                override fun onCancelled(d: GestureDescription?) { busy = false }
+                override fun onCompleted(d: GestureDescription?) {
+                    gComp++
+                    busy = false
+                }
+
+                override fun onCancelled(d: GestureDescription?) {
+                    gCanc++
+                    busy = false
+                }
             }, handler)
-            if (!ok) busy = false
+            if (ok) {
+                gOk++
+            } else {
+                gFail++
+                busy = false
+            }
         }
     }
 
     override fun onDestroy() {
         instance = null
-        try { overlay?.let { wm?.removeView(it) } } catch (_: Exception) {}
+        try {
+            overlay?.let { wm?.removeView(it) }
+        } catch (_: Exception) {
+        }
         overlay = null
         super.onDestroy()
     }
