@@ -89,7 +89,7 @@ class AimService : AccessibilityService() {
 
     private fun podeDisparar(): Boolean {
         if (!busy) return true
-        if (SystemClock.uptimeMillis() - busySince > 400) {
+        if (SystemClock.uptimeMillis() - busySince > 160) {
             busy = false
             return true
         }
@@ -97,7 +97,7 @@ class AimService : AccessibilityService() {
     }
 
     fun drag(x1: Float, y1: Float, x2: Float, y2: Float, msIn: Long) {
-        val ms = if (msIn < 60L) 60L else msIn
+        val ms = if (msIn < 25L) 25L else msIn
         handler.post {
             if (!podeDisparar()) return@post
             busy = true
@@ -106,7 +106,6 @@ class AimService : AccessibilityService() {
             gLastPx = kotlin.math.hypot((x2 - x1).toDouble(), (y2 - y1).toDouble()).toFloat()
             val path = Path().apply {
                 moveTo(x1, y1)
-                lineTo((x1 + x2) / 2f, (y1 + y2) / 2f)
                 lineTo(x2, y2)
             }
             val stroke = GestureDescription.StrokeDescription(path, 0L, ms)
@@ -141,7 +140,7 @@ class AimService : AccessibilityService() {
                 moveTo(x, y)
                 lineTo(x + 1f, y)
             }
-            val stroke = GestureDescription.StrokeDescription(path, 0L, 45L)
+            val stroke = GestureDescription.StrokeDescription(path, 0L, 35L)
             val g = GestureDescription.Builder().addStroke(stroke).build()
             val ok = dispatchGesture(g, object : GestureResultCallback() {
                 override fun onCompleted(d: GestureDescription?) {
